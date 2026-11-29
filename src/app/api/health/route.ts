@@ -1,33 +1,62 @@
 import { NextResponse } from "next/server";
 import { env } from "../../../env";
 
+const BACKEND_HEALTH_URL =
+  (process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8081") + "/api/health";
+
+const TIMEOUT_MS = 2_000;
+
 /**
  * GET /api/health
  *
- * Health-check endpoint used by Docker HEALTHCHECK and load balancers.
- * Performs a lightweight probe of the backend and returns 503 if unreachable.
- * Times out after 800ms to keep the endpoint fast.
+ * Checks the backend health endpoint and reflects the result to the caller.
+ * Returns 200 when the backend is reachable and healthy, 503 otherwise.
+ * The response body always includes `backend_status` and, on failure,
+ * `error`. Load balancers and Docker HEALTHCHECK use the HTTP status code.
+ *
+ * Contract: docs/on-call.md — the `/api/health` response is consumed by
+ * on-call runbooks; keep the shape stable.
  */
 export async function GET() {
+  let backendStatus: string | null = null;
+  let errorMessage: string | null = null;
+
   try {
     const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 800);
+    const timer = setTimeout(() => controller.abort(), TIMEOUT_MS);
 
-    const res = await fetch(`${env.NEXT_PUBLIC_API_URL}/api/v1/vaults`, {
-      method: "HEAD",
-      signal: controller.signal,
-      credentials: "same-origin",
-    });
+    let response: Response;
+    try {
+      response = await fetch(BACKEND_HEALTH_URL, {
+        signal: controller.signal,
+        headers: { Accept: "application/json" },
+        // Bypass Next.js fetch cache — health checks must always be live.
+        cache: "no-store",
+      });
+    } finally {
+      clearTimeout(timer);
+    }
 
-    clearTimeout(timeoutId);
+    if (response.ok) {
+      backendStatus = "ok";
+      return NextResponse.json({ status: "ok", backend_status: backendStatus }, { status: 200 });
+    }
 
-    // Backend is reachable
-    return NextResponse.json({ status: "ok" }, { status: 200 });
-  } catch {
-    // Backend unreachable, timeout, or other network error
-    return NextResponse.json(
-      { status: "degraded", backend: "unreachable" },
-      { status: 503 }
-    );
+    backendStatus = "error";
+    errorMessage = `Backend responded with HTTP ${response.status}`;
+  } catch (err: unknown) {
+    backendStatus = "unreachable";
+    if (err instanceof Error) {
+      errorMessage = err.name === "AbortError"
+        ? `Backend health check timed out after ${TIMEOUT_MS} ms`
+        : err.message;
+    } else {
+      errorMessage = "Unknown error reaching backend";
+    }
   }
+
+  return NextResponse.json(
+    { status: "error", backend_status: backendStatus, error: errorMessage },
+    { status: 503 },
+  );
 }
