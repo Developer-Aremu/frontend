@@ -177,9 +177,10 @@ if (require.main === module) {
     try {
       writeFileSync(flags.out, json);
     } catch (err) {
-      process.stderr.write(`vault-backtest: failed to write output file "${flags.out}": ${(err as Error).message}\n`);
+      console.error(`[backtest] failed to write output file: ${err}`);
       process.exit(1);
     }
+    console.log(`[backtest] wrote ${flags.out}`);
   } else {
     process.stdout.write(json);
   }

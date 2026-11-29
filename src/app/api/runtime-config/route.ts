@@ -1,57 +1,63 @@
-import { NextResponse } from "next/server";
+// Runtime configuration endpoint. Returns the small set of NEXT_PUBLIC_* vars
+// that must be overridable at container start time without a rebuild.
+// See docs/self-hosting.md for the full list and usage pattern.
+//
+// When RUNTIME_CONFIG_URL is set the values come from that upstream source
+// (e.g. a secrets manager sidecar or a configuration service).  On fetch
+// failure the route returns 502 so the client can distinguish a missing config
+// from a valid empty one.  Without the env var the values are read directly
+// from process.env, which is always available server-side.
 
-/**
- * GET /api/runtime-config
- *
- * Serves environment variables that must be configurable at *container
- * start time* without rebuilding the image.  The client calls this once
- * on boot (see src/lib/runtimeConfig.ts) and caches the result for the
- * lifetime of the page.
- *
- * Values are read from process.env at request time, so Docker / K8s
- * secrets, `docker run -e`, or Compose env_file changes are reflected
- * immediately after a container restart.
- *
- * Cache-Control: the response is private and revalidated on every request
- * (no-cache) so a freshly started container with new env vars is picked up
- * by the next page load, while still allowing the browser to use a cached
- * copy within the same navigation session (no-store would prevent that).
- */
+export const runtime = "nodejs";
+export const dynamic = "force-dynamic";
 
-const BACKEND_URL = process.env.RUNTIME_CONFIG_BACKEND_URL;
+const RUNTIME_CONFIG_URL = process.env.RUNTIME_CONFIG_URL ?? null;
 
-export async function GET() {
-  if (BACKEND_URL) {
+export async function GET(): Promise<Response> {
+  if (RUNTIME_CONFIG_URL) {
+    let res: Response;
     try {
-      const res = await fetch(BACKEND_URL, { next: { revalidate: 0 } });
-      if (!res.ok) {
-        return NextResponse.json(
-          { error: `Backend returned ${res.status}` },
-          { status: 502 },
-        );
-      }
-      const data = await res.json();
-      return NextResponse.json(data, {
-        headers: { "Cache-Control": "no-cache, private" },
-      });
+      res = await fetch(RUNTIME_CONFIG_URL, { cache: "no-store" });
     } catch (err) {
-      console.error("[runtime-config] backend fetch failed:", err);
-      return NextResponse.json(
-        { error: "Backend unreachable" },
-        { status: 503 },
+      console.error("[runtime-config] upstream fetch failed:", err);
+      return Response.json(
+        { error: "upstream_unavailable", message: "Could not reach the configuration backend" },
+        { status: 502 }
       );
     }
+
+    if (!res.ok) {
+      console.error(`[runtime-config] upstream returned ${res.status}`);
+      return Response.json(
+        { error: "upstream_error", message: `Configuration backend returned ${res.status}` },
+        { status: 502 }
+      );
+    }
+
+    let data: unknown;
+    try {
+      data = await res.json();
+    } catch (err) {
+      console.error("[runtime-config] upstream response was not valid JSON:", err);
+      return Response.json(
+        { error: "upstream_invalid", message: "Configuration backend returned non-JSON" },
+        { status: 502 }
+      );
+    }
+
+    return Response.json(data, {
+      headers: { "cache-control": "no-store" },
+    });
   }
 
-  // No backend configured — serve values baked into the container env.
-  const config = {
-    apiUrl: process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8081",
-    rpcUrl: process.env.NEXT_PUBLIC_RPC_URL ?? "https://soroban-testnet.stellar.org",
-    network: process.env.NEXT_PUBLIC_NETWORK ?? "testnet",
-    contractId: process.env.NEXT_PUBLIC_CONTRACT_ID ?? "",
-  };
-
-  return NextResponse.json(config, {
-    headers: { "Cache-Control": "no-cache, private" },
-  });
+  // No upstream — read directly from process.env.
+  return Response.json(
+    {
+      apiUrl: process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8081",
+      rpcUrl: process.env.NEXT_PUBLIC_RPC_URL ?? "https://soroban-testnet.stellar.org",
+      network: process.env.NEXT_PUBLIC_STELLAR_NETWORK ?? process.env.NEXT_PUBLIC_NETWORK ?? "testnet",
+      contractId: process.env.NEXT_PUBLIC_CONTRACT_ID ?? "",
+    },
+    { headers: { "cache-control": "no-store" } }
+  );
 }
