@@ -10,6 +10,10 @@ export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 const MAX_BYTES = 64 * 1024;
+// Cap on reports processed per request (#429). A single Reporting API POST can
+// batch many violations; anything beyond this is silently dropped so one
+// request cannot flood logs/monitoring. Single-object payloads are unaffected.
+const MAX_REPORTS_PER_REQUEST = 20;
 // Browser extensions inject scripts into every page. Their violations are
 // noise, not attacks on us.
 const EXTENSION_SCHEMES = /^(chrome|moz|safari|safari-web)-extension:/;
